@@ -155,7 +155,9 @@ class LibreSyncClient:
         self._held_play_state: PlayState | None = None
         self._audio_wait: asyncio.TimerHandle | None = None
         # An LS10 hub sends no audio report, so there is nothing to wait for.
-        self._audio_waited = module in GROUP_MODULES
+        self._audio_never_comes = module in GROUP_MODULES
+        self._audio_waited = self._audio_never_comes
+        self._late_volume: asyncio.TimerHandle | None = None
         #: When 7777 last named the volume.
         self._volume_named_at: float | None = None
         self._poll_task: asyncio.Task[None] | None = None
@@ -235,10 +237,10 @@ class LibreSyncClient:
                 await self._control.stop()
             finally:
                 await self._media.stop()
-                if self._audio_wait is not None:
-                    self._audio_wait.cancel()
-                    self._audio_wait = None
+                self._stop_audio_wait()
+                self._forget_late_volume()
                 self._held_play_state = None
+                self._audio_waited = self._audio_never_comes
                 self._apply({"available": False})
 
     async def _poll_loop(self) -> None:
@@ -309,6 +311,7 @@ class LibreSyncClient:
             await self._media.send(*media.CONNECT_QUERIES)
 
     async def _on_control_connect(self, conn: Connection) -> None:
+        self._wait_for_audio()
         await conn.send(*self._control_connect_queries)
 
     async def _on_media_connect(self, conn: Connection) -> None:
@@ -363,16 +366,32 @@ class LibreSyncClient:
         Every volume change is announced on 7777, first or in the same
         millisecond, and the reports on 50006 queue behind it. Believing one
         takes the volume back for a moment: a dragged slider jumps, and a mute
-        right after an unmute looks undone. The rest of the report is current
-        as far as anyone knows, and is kept.
+        right after an unmute looks undone. The rest of the report is kept.
+
+        Put off rather than dropped: the queue ends with the volume the hub is
+        at, so a report that nothing has contradicted by the end of the window
+        is right, and it is 7777 that missed a change.
         """
-        return (
-            "volume" in patch
-            and self._volume_named_at is not None
-            and patch["volume"] != self._state.volume
-            and self._media.connected
-            and asyncio.get_running_loop().time() - self._volume_named_at < LATE_VOLUME_WINDOW
+        if "volume" not in patch:
+            return False
+        self._forget_late_volume()
+        now = asyncio.get_running_loop().time()
+        if (
+            self._volume_named_at is None
+            or patch["volume"] == self._state.volume
+            or not self._media.connected
+            or now - self._volume_named_at >= LATE_VOLUME_WINDOW
+        ):
+            return False
+        self._late_volume = asyncio.get_running_loop().call_at(
+            self._volume_named_at + LATE_VOLUME_WINDOW, self._apply, {"volume": patch["volume"]}
         )
+        return True
+
+    def _forget_late_volume(self) -> None:
+        if self._late_volume is not None:
+            self._late_volume.cancel()
+            self._late_volume = None
 
     def _hold_play_state(self, patch: dict[str, Any]) -> None:
         """Keep the renderer's play state back until the first audio report.
@@ -381,24 +400,27 @@ class LibreSyncClient:
         that is idle after any physical input: 7777 answering first made every
         new client announce playback that was not there.
         """
-        if self._audio_waited or self._state.audio_state is not None:
-            return
-        self._held_play_state = patch.pop("play_state")
-        if self._audio_wait is None:
-            self._wait_for_audio()
+        if not self._audio_waited and self._state.audio_state is None:
+            self._held_play_state = patch.pop("play_state")
 
     def _wait_for_audio(self) -> None:
-        self._audio_wait = asyncio.get_running_loop().call_later(
-            AUDIO_REPORT_WAIT, self._stop_waiting_for_audio
-        )
+        """Give the hub AUDIO_REPORT_WAIT from now to send its audio report."""
+        self._stop_audio_wait()
+        if not self._audio_waited and self._state.audio_state is None:
+            self._audio_wait = asyncio.get_running_loop().call_later(
+                AUDIO_REPORT_WAIT, self._believe_the_renderer
+            )
 
-    def _stop_waiting_for_audio(self) -> None:
-        """Believe the renderer after all, on a hub that sends no audio report."""
+    def _stop_audio_wait(self) -> None:
+        if self._audio_wait is not None:
+            self._audio_wait.cancel()
+            self._audio_wait = None
+
+    def _believe_the_renderer(self) -> None:
+        """After all, on a hub that sends no audio report."""
         self._audio_wait = None
-        if self._state.audio_state is None and not self._control.connected:
-            # Not silent: not there yet.
-            self._wait_for_audio()
-            return
+        if self._state.audio_state is not None or not self._control.connected:
+            return  # not silent but gone, and asked again when it is back
         self._audio_waited = True
         if self._held_play_state is not None:
             held, self._held_play_state = self._held_play_state, None
@@ -421,6 +443,7 @@ class LibreSyncClient:
             return
         if "volume" in patch:
             self._volume_named_at = asyncio.get_running_loop().time()
+            self._forget_late_volume()
         if "play_state" in patch:
             self._hold_play_state(patch)
         self._apply(patch)
