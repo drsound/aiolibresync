@@ -82,10 +82,13 @@ Details that matter to a client:
 | UPnP description | services | `RenderingControl`, `AVTransport`, `ConnectionManager`, and Tencent `QPlay:1` |
 | SSDP reply | `SERVER` | `Platform 1.0 CyberLinkC/3.0 UPnP/1.0 DLNADOC/1.50` |
 | SSDP reply | `USN` | carries the UDN |
+| LSSDP reply, UDP 1800 | `USN` | 12 hex digits, the Wi-Fi MAC without separators |
 | Port 7777 | `READ_Model` | `Model:Stereo Hub` |
 | Port 7777 | box `0x00e7` query | `<serial>,VALID`: the factory serial, 20 characters |
 
-### Two stable identifiers, in order of preference
+### Two stable identifiers on the original Stereo Hub, in order of preference
+
+The newer hubs need [a third one](#the-newer-hubs-the-lssdp-usn).
 
 **The factory serial, from message box 231.** At boot the LUCI service reads the unit's serial from the factory partition, checks it, and stores it in box `0x00e7` as `<serial>,VALID`. A registered port-7777 session reads it with a plain query (`01 00e7`, empty payload). It does not depend on the UPnP daemon, so it is readable whenever the control ports are, and it comes from the factory partition rather than from anything a reset regenerates. Believe it only when the flag says `VALID`: the firmware keeps that flag because a unit without a valid serial is possible. The mechanism is in Libre's generic LUCI service rather than in anything brand-specific, but it has only been confirmed on one Platin unit.
 
@@ -93,7 +96,21 @@ Details that matter to a client:
 
 A client that has to recognise the same hub across paths should record both when it can. Discovery only ever sees the UDN, and a unit may lack a valid serial. The library exposes the serial as `DeviceState.serial` and `async_read_serial(host)`, and the UDN as `DiscoveredDevice.udn`.
 
-Do not use the description's `serialNumber`: it is the placeholder `1234567890` on this hardware, unrelated to the factory serial. `friendlyName` and `modelName` are generic. The Wi-Fi MAC is not readable by a client: the firmware only uses it internally.
+Do not use the description's `serialNumber`: it is the placeholder `1234567890` on this hardware, unrelated to the factory serial. `friendlyName` and `modelName` are generic. Neither control port gives the Wi-Fi MAC; the LSSDP reply does.
+
+### The newer hubs: the LSSDP `USN`
+
+On the `LS10` hubs neither identifier above is usable without a client certificate. The serial is behind the TLS port, and **the UDN of a Stereo Hub HT is not stable**: its owner has counted five values by December 2026, all random (version 4), where the original Stereo Hub's is time-based (version 1) and has not changed. One of the changes was observed directly, across a one-minute mains cut. That fits a UDN minted at every boot, but it is one test. A Surround Hub's has not been checked.
+
+The `USN` header of the LSSDP reply on UDP 1800 is what is left, and it needs neither the UPnP daemon nor port 7777. What is known about it:
+
+| Hub | Network | `USN` |
+| --- | --- | --- |
+| Stereo Hub (`LS9`) | Wi-Fi | the Wi-Fi MAC |
+| Stereo Hub HT (`LS10`) | Wi-Fi | the Wi-Fi MAC |
+| Surround Hub (`LS10`) | Ethernet | not the Ethernet MAC, from which it differs in the last byte |
+
+One unit of each. The third row suggests that the `USN` stays on the Wi-Fi MAC when the hub is wired, but nobody has compared it with that hub's Wi-Fi MAC, nor read it on one hub before and after plugging in a cable. The library exposes it as `LssdpInfo.usn` and `DiscoveredDevice.lssdp_usn`.
 
 ### When the UDN is unavailable
 

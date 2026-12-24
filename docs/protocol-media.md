@@ -24,9 +24,9 @@ The port stays up when the hub looks "off" (network standby), and the registrati
 
 ### TLS on the newer hubs
 
-On the Surround Hub, built around Libre's `LS10` module, port 7777 is wrapped in TLS 1.2 with mutual authentication: the hub presents a certificate and requires one from the client (`tested`). The Stereo Hub HT is `LS10` too and resets a plaintext REGISTER at once, which fits, but no handshake has been tried on one. `async_query_lssdp` tells the module before anything touches 7777. Port 50006 stays plain TCP on these hubs.
+On the Surround Hub and the Stereo Hub HT, both built around Libre's `LS10` module, port 7777 is wrapped in TLS 1.2 with mutual authentication: the hub presents a certificate and requires one from the client (`tested` on one unit of each). A plaintext REGISTER is answered with a reset. `async_query_lssdp` tells the module before anything touches 7777. Port 50006 stays plain TCP on these hubs.
 
-Inside the tunnel nothing changes (`tested` on a Surround Hub). The frames, the byte order and the registration with the client's own address are the ones described below, and registration, volume read and set, transport and now-playing metadata all worked through it unchanged. The hub's certificate is not issued for its IP address, so a client that verifies it has to leave host-name checking off.
+Inside the tunnel nothing changes. The frames, the byte order and the registration with the client's own address are the ones described below. On a Surround Hub registration, volume read and set, transport and now-playing metadata all worked through it unchanged (`tested`); on a Stereo Hub HT registration and the reads did (`tested`), and setting the volume has not been tried. The hub's certificate is not issued for its IP address, so a client that verifies it has to leave host-name checking off.
 
 `LibreSyncClient(media_ssl=...)` takes a ready `ssl.SSLContext` carrying a client certificate the hub accepts, and opens 7777 with it. The library bundles no certificate, reads no file and builds no context. Without one, `media=False` runs the client on port 50006 alone.
 

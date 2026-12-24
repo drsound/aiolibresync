@@ -34,9 +34,9 @@ device = await async_probe("192.168.1.50")  # an address you already have
 
 `async_discover()` sends an SSDP search, fetches the device description from whatever answers, and confirms that the control port is open. The probe sends nothing to the control port: it only opens a TCP connection.
 
-Two stable identifiers are available. The **factory serial** (`await async_read_serial(host)`, or `state.serial` on a connected client) does not depend on the UPnP daemon and is the one to prefer. The **UDN** (`device.udn`) is what discovery sees. Either can be `None`: a unit may lack a valid factory serial, and the UDN is served by a UPnP daemon that occasionally stops on its own until the hub is power-cycled. See [docs/devices.md](docs/devices.md#identity).
+On the original Stereo Hub two stable identifiers are available. The **factory serial** (`await async_read_serial(host)`, or `state.serial` on a connected client) does not depend on the UPnP daemon and is the one to prefer. The **UDN** (`device.udn`) is what discovery sees. Either can be `None`: a unit may lack a valid factory serial, and the UDN is served by a UPnP daemon that occasionally stops on its own until the hub is power-cycled. **On the newer hubs neither will do**: a Stereo Hub HT replaces its UDN, and the serial is behind the TLS port. Use `device.lssdp_usn`, described next. See [docs/devices.md](docs/devices.md#identity).
 
-`await async_query_lssdp(host)` asks the hub on Libre's own discovery port, UDP 1800, and returns an `LssdpInfo` whose `module` is `LS9` on the original Stereo Hub and `LS10` on the newer hubs (Stereo Hub HT, Surround Hub). An LS10 hub's port 7777 does not accept a plaintext session, so use the module to choose `media=False` or `media_ssl` before connecting (see [The newer hubs](#the-newer-hubs)). `None` means the hub did not answer, not that it is an original one.
+`await async_query_lssdp(host)` asks the hub on Libre's own discovery port, UDP 1800, and returns an `LssdpInfo` whose `module` is `LS9` on the original Stereo Hub and `LS10` on the newer hubs (Stereo Hub HT, Surround Hub). An LS10 hub's port 7777 does not accept a plaintext session, so use the module to choose `media=False` or `media_ssl` before connecting (see [The newer hubs](#the-newer-hubs)). `None` means the hub did not answer, not that it is an original one. The reply also carries `usn`, 12 hex digits that are the Wi-Fi MAC on a Stereo Hub and a Stereo Hub HT; `async_probe` reports the two as `device.module` and `device.lssdp_usn`.
 
 ## Controlling it
 
@@ -77,7 +77,7 @@ Every command waits for the device to confirm the new state and raises `Confirma
 
 ### The newer hubs
 
-On the Surround Hub, port 7777 is wrapped in mutual TLS. The Stereo Hub HT is built on the same module (`LS10`, see `async_query_lssdp`) and resets a plaintext registration the same way, so it very likely is too, but nobody has run a handshake against one yet. Either pass `media=False` to use port 50006 alone, or pass `media_ssl`, an `ssl.SSLContext` carrying a client certificate the hub accepts, and the client works as it does on the original hub. The library bundles no certificate, reads no file and builds no context. Loading a certificate with `load_cert_chain` is blocking I/O, so in Home Assistant build the context in the executor. See [docs/protocol-media.md](docs/protocol-media.md#tls-on-the-newer-hubs).
+On the newer hubs, the Surround Hub and the Stereo Hub HT (module `LS10`, see `async_query_lssdp`), port 7777 is wrapped in mutual TLS. One owner of each has run a session through it. Either pass `media=False` to use port 50006 alone, or pass `media_ssl`, an `ssl.SSLContext` carrying a client certificate the hub accepts, and the client works as it does on the original hub. The library bundles no certificate, reads no file and builds no context. Loading a certificate with `load_cert_chain` is blocking I/O, so in Home Assistant build the context in the executor. See [docs/protocol-media.md](docs/protocol-media.md#tls-on-the-newer-hubs).
 
 ## Things that will surprise you
 

@@ -12,7 +12,7 @@ import socket
 from pathlib import Path
 
 import pytest
-from fakes import FakeHTTPServer, FakeHub, FakeSSDPDevice
+from fakes import FakeHTTPServer, FakeHub, FakeSSDPDevice, FakeTLS
 
 from aiolibresync import discovery
 from aiolibresync.frames import media_command
@@ -466,6 +466,26 @@ async def test_the_serial_is_read_from_a_registered_session():
     assert [media_command(f, from_device=False) for f in hub.received["media"]] == [0x0003, 0x00E7]
 
 
+async def test_the_serial_is_read_over_tls_with_a_context():
+    tls = FakeTLS.make()
+    hub = FakeHub(media_ssl=tls.hub)
+    await hub.start()
+    try:
+        read = discovery.async_read_serial
+        assert await read("127.0.0.1", hub.media_port, media_ssl=tls.client) == hub_serial(hub)
+        # Without the certificate, or without TLS at all, it is unknown: never
+        # an exception, and never a wait past the timeout.
+        refused = tls.client_without_certificate
+        assert await read("127.0.0.1", hub.media_port, media_ssl=refused, timeout=0.5) is None
+        assert await read("127.0.0.1", hub.media_port, timeout=0.5) is None
+    finally:
+        await hub.stop()
+
+
+def hub_serial(hub: FakeHub) -> str:
+    return hub.serial_box.decode().removesuffix(",VALID")
+
+
 async def test_a_serial_not_marked_valid_is_none():
     hub = FakeHub()
     hub.serial_box = b",INVALID"
@@ -514,10 +534,44 @@ def test_the_lssdp_reply_names_the_module():
     info = discovery.parse_lssdp(LSSDP_REPLY)
 
     assert info == discovery.LssdpInfo(
-        module="LS9", model="Stereo Hub", firmware="p15262.515.0", media_port=7777
+        module="LS9",
+        model="Stereo Hub",
+        firmware="p15262.515.0",
+        media_port=7777,
+        usn="0123456789AB",
     )
     newer = LSSDP_REPLY.replace(b"LS9::f7ffffff", b"LS10::01000010")
     assert discovery.parse_lssdp(newer).module == "LS10"  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    ("sent", "usn"),
+    [
+        (b"0123456789ab", "0123456789AB"),
+        (b" 0123456789AB ", "0123456789AB"),
+        (b"", None),
+        (b"0123456789a", None),
+        (b"0123456789abc", None),
+        (b"01:23:45:67:89:ab", None),
+        (b"uuid:1a2b3c4d-5e6f-11f0-9193-0123456789ab", None),
+        ("\uff10123456789ab".encode(), None),
+        # Every unit that failed to read its own address would share these.
+        (b"000000000000", None),
+        (b"ffffffffffff", None),
+    ],
+)
+def test_the_lssdp_usn_is_twelve_hex_digits_or_unknown(sent, usn):
+    info = discovery.parse_lssdp(LSSDP_REPLY.replace(b"USN:0123456789ab", b"USN:" + sent))
+    assert info is not None
+    assert info.usn == usn
+    assert info.module == "LS9"
+
+
+def test_an_lssdp_reply_without_a_usn_still_names_the_module():
+    info = discovery.parse_lssdp(LSSDP_REPLY.replace(b"USN:0123456789ab\r\n", b""))
+    assert info is not None
+    assert info.usn is None
+    assert info.module == "LS9"
 
 
 def test_an_ssdp_reply_is_not_an_lssdp_one():
@@ -609,6 +663,28 @@ async def test_the_probe_reports_the_module(monkeypatch):
     assert found is not None
     assert found.udn == UDN
     assert found.module == "LS10"
+    assert found.lssdp_usn == "0123456789AB"
+
+
+async def test_the_probe_reports_the_usn_of_a_hub_without_a_description(monkeypatch):
+    """The two answers are independent: a hub whose UPnP service is down is
+    still identified by its LSSDP reply."""
+    device = FakeSSDPDevice(DESCRIPTION)
+    await device.start()
+    try:
+        monkeypatch.setattr(discovery, "CONTROL_PORT", device.control_port)
+        monkeypatch.setattr(discovery, "UPNP_PORT", 1)
+        monkeypatch.setattr(discovery, "SSDP_PORT", 1)
+        monkeypatch.setattr(discovery, "UNICAST_SEARCH_TIMEOUT", 0.2)
+        monkeypatch.setattr(discovery, "LSSDP_TIMEOUT", 2.0)
+        async with _lssdp_responder(monkeypatch):
+            found = await discovery.async_probe("127.0.0.1")
+    finally:
+        await device.stop()
+
+    assert found is not None
+    assert found.udn is None
+    assert found.lssdp_usn == "0123456789AB"
 
 
 async def test_a_socket_error_on_the_udp_queries_costs_only_what_they_find(monkeypatch):
@@ -632,3 +708,4 @@ async def test_a_socket_error_on_the_udp_queries_costs_only_what_they_find(monke
     assert found is not None
     assert found.udn is None
     assert found.module is None
+    assert found.lssdp_usn is None

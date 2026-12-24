@@ -21,7 +21,9 @@ import asyncio
 import contextlib
 import itertools
 import logging
+import re
 import socket
+import ssl
 from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlsplit
@@ -65,6 +67,12 @@ _LOGGER = logging.getLogger(__name__)
 #: Hub) report, with `Platin` as the manufacturer, in two owners' reports.
 _MANUFACTURER_MARK = "librewireless"
 _MODEL_DESCRIPTION_MARKS = ("libresync", "c4a wireless speaker")
+
+#: The `USN` of an LSSDP reply: a MAC address without separators.
+_LSSDP_USN = re.compile(r"[0-9A-F]{12}")
+#: What a unit that failed to read its own address would send, and so would
+#: every other one: not an identity.
+_BLANK_USNS = frozenset({"0" * 12, "F" * 12})
 
 _WANTED_TAGS = frozenset({"UDN", "friendlyName", "manufacturer", "modelName", "modelDescription"})
 
@@ -297,6 +305,7 @@ async def async_read_serial(
     *,
     # Returns None rather than raising, like async_probe_control.
     timeout: float = PROBE_TIMEOUT,  # noqa: ASYNC109
+    media_ssl: ssl.SSLContext | None = None,
 ) -> str | None:
     """The hub's factory serial, read from message box 231, or None.
 
@@ -305,13 +314,17 @@ async def async_read_serial(
     to be a hub — one the user typed, or one whose description and control port
     both checked out — and not for a stranger.
 
+    `media_ssl` is the context `LibreSyncClient` takes for the newer hubs, whose
+    7777 accepts nothing but TLS with a client certificate. Without it they
+    reset the session and the serial is None.
+
     None covers every way of not knowing: nothing listening, no answer in time,
     or a unit whose factory serial is missing or not marked valid, which the
     firmware itself allows for. The caller falls back to the UDN.
     """
     try:
         async with asyncio.timeout(timeout):
-            reader, writer = await asyncio.open_connection(host, port)
+            reader, writer = await asyncio.open_connection(host, port, ssl=media_ssl)
     except (OSError, TimeoutError):
         return None
     try:
@@ -351,12 +364,19 @@ class LssdpInfo:
     `module` is the Libre module before `::` in `SOURCE_LIST`, `LS9` on the
     original Stereo Hub and `LS10` on the newer ones, whose 7777 needs TLS. It
     tells the generations apart before anything touches 7777.
+
+    `usn` is 12 upper-case hex digits, or None if the reply had anything else.
+    It is the Wi-Fi MAC on a Stereo Hub and on a Stereo Hub HT, both read over
+    Wi-Fi. A Surround Hub on Ethernet sent one that is not its Ethernet MAC.
+    Whether it can change when a hub moves between the two is not known. It has
+    nothing to do with the `USN` of SSDP, which carries the UDN.
     """
 
     module: str | None = None
     model: str | None = None
     firmware: str | None = None
     media_port: int | None = None
+    usn: str | None = None
 
 
 def parse_lssdp(datagram: bytes) -> LssdpInfo | None:
@@ -368,12 +388,14 @@ def parse_lssdp(datagram: bytes) -> LssdpInfo | None:
         return None
     module = headers.get("source_list", "").partition("::")[0] or None
     port = headers.get("port", "")
+    usn = headers.get("usn", "").upper()
     return LssdpInfo(
         module=module,
         model=headers.get("cast_model") or None,
         firmware=headers.get("fwversion") or None,
         # `isascii` too: `isdigit` accepts digits such as "²" that `int` refuses.
         media_port=int(port) if port.isascii() and port.isdigit() else None,
+        usn=usn if _LSSDP_USN.fullmatch(usn) and usn not in _BLANK_USNS else None,
     )
 
 
@@ -443,11 +465,14 @@ async def _ask_lssdp(host: str) -> LssdpInfo | None:
 class DiscoveredDevice:
     """A hub on the network, as its UPnP description presents it.
 
-    `udn` survived seven months, a reboot and a subnet change, and it is what
-    SSDP carries in its `USN`. It is None only on the manual path, when the
-    address is known but the UPnP renderer did not answer — see `async_probe`.
-    The factory serial, which does not depend on that renderer, is the
-    identifier to prefer where it can be read: see `async_read_serial`.
+    `udn` survived seven months, a reboot and a subnet change on a Stereo Hub,
+    and it is what SSDP carries in its `USN`. It is None only on the manual
+    path, when the address is known but the UPnP renderer did not answer — see
+    `async_probe`. The factory serial, which does not depend on that renderer,
+    is the identifier to prefer where it can be read: see `async_read_serial`.
+
+    On a Stereo Hub HT the `udn` is **not** an identity: the hub replaces it,
+    and did across a mains cut. Use `lssdp_usn` on the `LS10` modules.
     """
 
     host: str
@@ -459,6 +484,8 @@ class DiscoveredDevice:
     control_port: int = CONTROL_PORT
     #: From LSSDP, on `async_probe` only: see `LssdpInfo.module`.
     module: str | None = None
+    #: From LSSDP, on `async_probe` only: see `LssdpInfo.usn`.
+    lssdp_usn: str | None = None
 
 
 async def async_discover(
@@ -651,11 +678,14 @@ async def async_probe(
         _async_describe(host, timeout=timeout), async_query_lssdp(host, timeout=LSSDP_TIMEOUT)
     )
     module = lssdp.module if lssdp is not None else None
+    usn = lssdp.usn if lssdp is not None else None
     if description is None:
         _LOGGER.debug("%s answers on %d but served no description", host, control_port)
-        return DiscoveredDevice(host=host, control_port=control_port, module=module)
+        return DiscoveredDevice(host=host, control_port=control_port, module=module, lssdp_usn=usn)
     assert location is not None
-    return replace(_discovered(host, location, description, control_port), module=module)
+    return replace(
+        _discovered(host, location, description, control_port), module=module, lssdp_usn=usn
+    )
 
 
 async def _async_describe(

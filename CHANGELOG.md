@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `LssdpInfo.usn`, and `DiscoveredDevice.lssdp_usn` from `async_probe`: the 12 hex digits a hub sends as `USN` in its LSSDP reply, in upper case, or `None` if the reply carries anything else. It is the Wi-Fi MAC on a Stereo Hub and on a Stereo Hub HT, and the identifier to use on the `LS10` hubs, because an HT replaces its UDN.
+- `async_read_serial(host, media_ssl=...)` reads the serial over TLS, with the same context `LibreSyncClient` takes.
+- A hub that closes the connection while the client is still registering, as an `LS10` hub does to a plaintext 7777 session, is logged at debug level like any other drop. It used to log a traceback at error level on every attempt.
+
 ## 0.6.0b4 — 2026-11-13
 
 - `async_query_lssdp(host, timeout=...)` returns None within `timeout` also when name resolution is slow, as in 0.5.3.
