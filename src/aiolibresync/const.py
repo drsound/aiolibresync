@@ -148,6 +148,13 @@ MAX_CONTROL_BODY: Final = 0x1400
 POLL_INTERVAL: Final = 30.0  # bounds how stale power and room correction get
 RECONNECT_BASE: Final = 1.0
 RECONNECT_MAX: Final = 60.0
+#: How long the 7777 play state waits for the first `02 21`, which answers the
+#: connect query in milliseconds. Only a hub that sends none waits it out.
+AUDIO_REPORT_WAIT: Final = 2.0
+#: How long after a `0x40` a `02 21` naming another volume is taken for a late
+#: one. The reports queue behind 7777 while the volume moves: 0.44 s was the
+#: longest delay in a drag of the app's slider, captured on 2026-08-16.
+LATE_VOLUME_WINDOW: Final = 1.0
 REGISTER_SETTLE: Final = 0.1  # the app waits ~100 ms after registering
 #: Floor between two forced re-registrations of the 7777 session. A socket that
 #: received frames counts as proved, so Connection retries it at RECONNECT_BASE

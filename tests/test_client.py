@@ -1276,3 +1276,141 @@ async def test_a_reset_during_the_registration_is_a_drop_and_not_a_traceback(hub
     assert [r.getMessage() for r in caplog.records if r.levelno > logging.DEBUG] == []
     assert len([r for r in caplog.records if "dropped" in r.getMessage()]) >= 2
     assert client.state.available is False
+
+
+# --- what one port says while the other is late --------------------------------
+
+
+def seen(client: LibreSyncClient, field: str) -> list:
+    """Every value of `field` a subscriber is given from here on, in order."""
+    values: list = []
+
+    def note(state: DeviceState) -> None:
+        value = getattr(state, field)
+        if not values or values[-1] != value:
+            values.append(value)
+
+    client.subscribe(note)
+    return values
+
+
+@pytest.mark.parametrize("av_delay", [0.0, 0.15], ids=["prompt", "late"])
+async def test_the_renderer_is_not_believed_before_the_audio_report(hub, av_delay):
+    """A hub that is idle, whose renderer says PLAYING, as it does after any
+    physical input. Its audio report comes last, and until then a subscriber
+    was told PLAYING: seen on every reload, for about 0.1 s."""
+    hub.play_state, hub.audio_state = 0, 1
+    report = hub.av_report
+    hub.av_report = lambda: b""
+    client = make_client(hub)
+    playback = seen(client, "playback")
+    await client.async_connect(timeout=2.0)
+    await until(lambda: client.state.model is not None)
+    await asyncio.sleep(av_delay)
+    assert client.state.playback is None
+
+    hub.broadcast_control(report())
+    await until(lambda: client.state.audio_state is PlayState.IDLE)
+    assert playback == [None, PlayState.IDLE]
+    assert client.state.play_state is PlayState.PLAYING
+    await client.async_disconnect()
+
+
+async def test_a_hub_that_sends_no_audio_report_is_believed_after_a_while(hub, monkeypatch):
+    monkeypatch.setattr("aiolibresync.client.AUDIO_REPORT_WAIT", 0.3)
+    hub.play_state = 0
+    hub.av_report = lambda: b""
+    client = make_client(hub)
+    await client.async_connect(timeout=2.0)
+    await until(lambda: client.state.now_playing is not None)
+    assert client.state.play_state is None
+    await until(lambda: client.state.playback is PlayState.PLAYING)
+
+    # From then on the renderer is followed as it speaks.
+    hub.push_media(device_frame(MID_PLAY_STATE, b"2"))
+    await asyncio.sleep(0.1)
+    assert client.state.playback is PlayState.PAUSED
+    await client.async_disconnect()
+
+
+async def test_no_timer_outlives_a_disconnect(hub, monkeypatch):
+    monkeypatch.setattr("aiolibresync.client.AUDIO_REPORT_WAIT", 0.1)
+    hub.av_report = lambda: b""
+    client = make_client(hub)
+    await client.async_connect(timeout=2.0)
+    await until(lambda: client.state.now_playing is not None)
+    await client.async_disconnect()
+    states = seen(client, "play_state")
+    await asyncio.sleep(0.3)
+    assert states == []
+    assert client.state.play_state is None
+
+
+def av(hub: FakeHub, volume: int) -> bytes:
+    report = bytearray(hub.av_report())
+    report[6] = volume
+    return bytes(report)
+
+
+#: A drag of the app's volume slider, captured on 2026-08-16 (seconds, port,
+#: volume): 7777 is up to date, and the 50006 reports are a queue behind it.
+SLIDER = [
+    (0.000, 7777, 48), (0.028, 50006, 48), (0.099, 7777, 44), (0.199, 7777, 24),
+    (0.230, 50006, 44), (0.310, 7777, 26), (0.344, 50006, 24), (0.408, 7777, 34),
+    (0.504, 7777, 38), (0.536, 50006, 26), (0.607, 7777, 36), (0.740, 50006, 34),
+    (0.807, 7777, 34), (0.842, 50006, 38), (1.047, 50006, 36), (1.249, 50006, 34),
+]  # fmt: skip
+
+
+async def test_a_dragged_slider_does_not_jump_back(hub):
+    client = make_client(hub)
+    await client.async_connect(timeout=2.0)
+    # Queried after the volume, so no reply to the connect burst is left to come.
+    await until(lambda: client.state.model is not None)
+    volumes = seen(client, "volume")
+    at = 0.0
+    for when, port, volume in SLIDER:
+        await asyncio.sleep(when - at)
+        at = when
+        if port == 7777:
+            hub.push_media(device_frame(MID_VOLUME, str(volume).encode()))
+        else:
+            hub.broadcast_control(av(hub, volume))
+    await asyncio.sleep(0.05)
+    assert volumes == [48, 44, 24, 26, 34, 38, 36, 34]
+    await client.async_disconnect()
+
+
+async def test_a_late_report_does_not_undo_a_mute_right_after_an_unmute(hub):
+    """Volume to 40 and at once to 0: the report of the 40 arrives after the 0."""
+    client = make_client(hub)
+    await client.async_connect(timeout=2.0)
+    await client.async_set_volume(40)
+    await client.async_set_volume(0)
+    volumes = seen(client, "volume")
+    hub.broadcast_control(av(hub, 40))
+    hub.broadcast_control(av(hub, 0))
+    hub.muted = True
+    hub.broadcast_control(av(hub, 40))
+    await until(lambda: client.state.muted is True)  # the rest of it still counts
+    assert client.state.volume == 0
+    assert set(volumes) <= {0}
+    await client.async_disconnect()
+
+
+async def test_a_report_ahead_of_7777_or_alone_still_counts(hub, monkeypatch):
+    """On the remote the two come in the same millisecond, in either order. And
+    if 7777 goes quiet, the report is all there is."""
+    client = make_client(hub)
+    await client.async_connect(timeout=2.0)
+    await until(lambda: client.state.model is not None)
+    hub.push_media(device_frame(MID_VOLUME, b"33"))
+    await until(lambda: client.state.volume == 33)
+    hub.broadcast_control(av(hub, 36))
+    hub.push_media(device_frame(MID_VOLUME, b"36"))
+    await until(lambda: client.state.volume == 36)
+
+    monkeypatch.setattr("aiolibresync.client.LATE_VOLUME_WINDOW", 0.0)
+    hub.broadcast_control(av(hub, 50))
+    await until(lambda: client.state.volume == 50)
+    await client.async_disconnect()

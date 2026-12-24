@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A new client no longer reports `PLAYING` for a moment on a hub that is idle. After any physical input the renderer on 7777 says `PLAYING` for as long as anyone asks, and its answer to the connect queries came before the audio report on 50006 that corrects it. `play_state`, and so `playback`, now stays `None` until that report, or for at most two seconds on a hub that sends none.
+- The volume no longer jumps back while it is moving. The `02 21` reports on 50006 queue behind the `0x40` pushes on 7777, by up to 0.44 s in a drag of the app's slider. One that names another volume within a second of a `0x40` is taken for a late one, and its volume is ignored. This also stops a mute right after an unmute from looking undone.
+- A hub that closes the connection while the client is still registering, as an `LS10` hub does to a plaintext 7777 session, is logged at debug level like any other drop. It used to log a traceback at error level on every attempt.
+
 ## 0.5.3 — 2026-11-13
 
 - `async_query_lssdp(host, timeout=...)` returns None within `timeout` also when name resolution is slow. Before, the timeout started only once the host name had been resolved and the socket opened, so a resolver that did not answer could hold the caller well past it.

@@ -93,8 +93,8 @@ class DeviceState:
         """What the device is doing, from the field that does not lie.
 
         `audio_state` is right on every source, so it wins wherever it is known.
-        `play_state` is the fallback for the window before the first `02 21`,
-        which the `02 20` query in the connect burst normally closes at once.
+        `play_state` is the fallback for a hub that sends no `02 21`: the client
+        keeps it back until the first one arrives, or is overdue.
         """
         return self.audio_state if self.audio_state is not None else self.play_state
 
