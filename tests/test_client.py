@@ -1333,17 +1333,43 @@ async def test_a_hub_that_sends_no_audio_report_is_believed_after_a_while(hub, m
     await client.async_disconnect()
 
 
-async def test_no_timer_outlives_a_disconnect(hub, monkeypatch):
-    monkeypatch.setattr("aiolibresync.client.AUDIO_REPORT_WAIT", 0.1)
-    hub.av_report = lambda: b""
+async def test_no_timer_outlives_a_disconnect_and_a_new_connection_waits_again(hub, monkeypatch):
+    monkeypatch.setattr("aiolibresync.client.AUDIO_REPORT_WAIT", 0.3)
+    hub.play_state = 0
+    report, hub.av_report = hub.av_report, lambda: b""
     client = make_client(hub)
     await client.async_connect(timeout=2.0)
     await until(lambda: client.state.now_playing is not None)
+    hub.push_media(device_frame(MID_VOLUME, b"40"))
+    await until(lambda: client.state.volume == 40)
+    hub.broadcast_control(report()[:6] + b"\x05" + report()[7:8] + b"\x07")  # no audio state
+    await asyncio.sleep(0.05)
+    timers = [client._audio_wait, client._late_volume]
+    assert None not in timers
     await client.async_disconnect()
-    states = seen(client, "play_state")
-    await asyncio.sleep(0.3)
-    assert states == []
-    assert client.state.play_state is None
+    assert all(timer.cancelled() for timer in timers)
+    assert (client._audio_wait, client._late_volume) == (None, None)
+
+    # Gave up waiting on one connection: the next one starts over.
+    await client.async_connect(timeout=2.0)
+    await until(lambda: client.state.playback is PlayState.PLAYING)
+    await client.async_disconnect()
+    assert client._audio_waited is False
+
+
+async def test_the_wait_for_the_audio_report_starts_with_50006(hub, monkeypatch):
+    """7777 up for longer than the wait, and 50006 only then."""
+    monkeypatch.setattr("aiolibresync.client.AUDIO_REPORT_WAIT", 0.3)
+    hub.play_state, hub.audio_state = 0, 1
+    client = make_client(hub)
+    playback = seen(client, "playback")
+    await client._media.start()
+    await until(lambda: client.state.now_playing is not None)
+    await asyncio.sleep(0.4)
+    await client.async_connect(timeout=2.0)
+    await until(lambda: client.state.audio_state is PlayState.IDLE)
+    assert playback == [None, PlayState.IDLE]
+    await client.async_disconnect()
 
 
 def av(hub: FakeHub, volume: int) -> bytes:
@@ -1398,19 +1424,42 @@ async def test_a_late_report_does_not_undo_a_mute_right_after_an_unmute(hub):
     await client.async_disconnect()
 
 
-async def test_a_report_ahead_of_7777_or_alone_still_counts(hub, monkeypatch):
-    """On the remote the two come in the same millisecond, in either order. And
-    if 7777 goes quiet, the report is all there is."""
+async def test_a_report_that_nothing_contradicts_is_believed_in_the_end(hub, monkeypatch):
+    """7777 names 33 and then misses a change to 36, as on a socket that has
+    died without a word. The report of the 36 is all there will be."""
+    monkeypatch.setattr("aiolibresync.client.LATE_VOLUME_WINDOW", 0.3)
     client = make_client(hub)
     await client.async_connect(timeout=2.0)
     await until(lambda: client.state.model is not None)
     hub.push_media(device_frame(MID_VOLUME, b"33"))
     await until(lambda: client.state.volume == 33)
     hub.broadcast_control(av(hub, 36))
-    hub.push_media(device_frame(MID_VOLUME, b"36"))
+    await asyncio.sleep(0.1)
+    assert client.state.volume == 33
     await until(lambda: client.state.volume == 36)
 
-    monkeypatch.setattr("aiolibresync.client.LATE_VOLUME_WINDOW", 0.0)
+    # Outside the window, at once.
     hub.broadcast_control(av(hub, 50))
-    await until(lambda: client.state.volume == 50)
+    await asyncio.sleep(0.05)
+    assert client.state.volume == 50
+    await client.async_disconnect()
+
+
+async def test_a_volume_put_off_is_forgotten_once_contradicted(hub, monkeypatch):
+    monkeypatch.setattr("aiolibresync.client.LATE_VOLUME_WINDOW", 0.2)
+    client = make_client(hub)
+    await client.async_connect(timeout=2.0)
+    await until(lambda: client.state.model is not None)
+    volumes = seen(client, "volume")
+    for contradict in (
+        lambda: hub.broadcast_control(av(hub, 0)),
+        lambda: hub.push_media(device_frame(MID_VOLUME, b"0")),
+    ):
+        hub.push_media(device_frame(MID_VOLUME, b"0"))
+        await until(lambda: client.state.volume == 0)
+        hub.broadcast_control(av(hub, 40))
+        await asyncio.sleep(0.05)
+        contradict()
+        await asyncio.sleep(0.3)
+    assert volumes == [0]
     await client.async_disconnect()

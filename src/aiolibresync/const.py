@@ -148,8 +148,8 @@ MAX_CONTROL_BODY: Final = 0x1400
 POLL_INTERVAL: Final = 30.0  # bounds how stale power and room correction get
 RECONNECT_BASE: Final = 1.0
 RECONNECT_MAX: Final = 60.0
-#: How long the 7777 play state waits for the first `02 21`, which answers the
-#: connect query in milliseconds. Only a hub that sends none waits it out.
+#: How long after 50006 opens the 7777 play state waits for the first `02 21`,
+#: which answers the connect query in milliseconds. Only a hub that sends none waits it out.
 AUDIO_REPORT_WAIT: Final = 2.0
 #: How long after a `0x40` a `02 21` naming another volume is taken for a late
 #: one. The reports queue behind 7777 while the volume moves: 0.44 s was the
