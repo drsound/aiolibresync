@@ -58,6 +58,9 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+#: How long `async_read_serial` waits for the peer to close its end.
+CLOSE_TIMEOUT = 0.5
+
 #: What marks a description as ours, all lower-cased before comparison.
 #: `manufacturer` is the stock string on this unit. `modelDescription` is
 #: checked as well because a rebranded device is likely to carry its own brand
@@ -353,8 +356,12 @@ async def async_read_serial(
         return None
     finally:
         writer.close()
+        # Bounded too: a TLS peer that does not close its end holds this for
+        # asyncio's own shutdown timeout, 30 seconds.
         with contextlib.suppress(OSError, TimeoutError):
-            await writer.wait_closed()
+            async with asyncio.timeout(CLOSE_TIMEOUT):
+                await writer.wait_closed()
+        writer.transport.abort()
 
 
 @dataclass(frozen=True, slots=True)

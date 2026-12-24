@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `async_read_serial(host, media_ssl=...)` no longer waits up to 30 seconds past its timeout for a TLS peer that does not close its end.
+
 ## 0.6.0b5 — 2026-12-24
 
 - `LssdpInfo.usn`, and `DiscoveredDevice.lssdp_usn` from `async_probe`: the 12 hex digits a hub sends as `USN` in its LSSDP reply, in upper case, or `None` if the reply carries anything else. It is the Wi-Fi MAC on a Stereo Hub and on a Stereo Hub HT, and the identifier to use on the `LS10` hubs, because an HT replaces its UDN.

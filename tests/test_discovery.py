@@ -482,6 +482,33 @@ async def test_the_serial_is_read_over_tls_with_a_context():
         await hub.stop()
 
 
+async def test_a_tls_peer_that_does_not_close_its_end_does_not_hold_the_caller():
+    """asyncio would wait 30 seconds for it."""
+    tls = FakeTLS.make()
+    loop = asyncio.get_running_loop()
+    held: list[asyncio.Transport] = []
+
+    async def mute(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # The TLS session is up. From here the socket under it is not read, so
+        # the client's closing alert is never answered.
+        transport = writer.transport
+        transport._ssl_protocol._transport.pause_reading()  # type: ignore[attr-defined]
+        held.append(transport)
+        await asyncio.sleep(5)
+
+    server = await asyncio.start_server(mute, "127.0.0.1", 0, ssl=tls.hub)
+    port = server.sockets[0].getsockname()[1]
+    started = loop.time()
+    try:
+        read = discovery.async_read_serial
+        assert await read("127.0.0.1", port, media_ssl=tls.client, timeout=0.3) is None
+        assert loop.time() - started < 2.0
+    finally:
+        for transport in held:
+            transport.abort()
+        server.close()
+
+
 def hub_serial(hub: FakeHub) -> str:
     return hub.serial_box.decode().removesuffix(",VALID")
 
