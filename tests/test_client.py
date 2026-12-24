@@ -300,8 +300,9 @@ async def test_recovery_fires_once_per_cooldown_not_once_per_refusal(hub):
     before = registrations(hub)
 
     refusal = device_frame(0x0000, status=STATUS_NOT_REGISTERED)
-    for _ in range(5):
-        hub.push_media(refusal)
+    # In one write: the first refusal drops the socket, so any still on their way
+    # would be lost with it, and how many are depends on how TCP splits them.
+    hub.push_media(refusal * 5)
     await until(lambda: registrations(hub) == before + 1)
     await until(lambda: client.state.available)
 
