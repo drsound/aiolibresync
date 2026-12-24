@@ -235,7 +235,10 @@ class Connection:
                 self._ready = True
                 self._notify_availability(True)
                 proved = await self._read_loop(reader)
-            except (OSError, asyncio.IncompleteReadError) as err:
+            # NotConnectedError is `send` reporting that the peer closed while
+            # the connect hook was still sending, as an LS10 hub does to a
+            # plaintext 7777 session: a drop like the others.
+            except (OSError, asyncio.IncompleteReadError, NotConnectedError) as err:
                 _LOGGER.debug("%s:%s dropped: %s", self.host, self.port, err)
             # A caller's bug must not end the reconnect loop, which is the whole
             # point of this class. CancelledError is not an Exception, so stop()

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import socket
+import struct
 
 import pytest
 from conftest import tap_log_frames, until
@@ -1344,6 +1345,39 @@ async def test_a_refused_handshake_backs_off_and_warns_once(tls_hub, tls, caplog
     assert len(failures) >= 2
     assert [r.levelno for r in failures].count(logging.WARNING) == 1
     assert tls_hub.received["media"] == []
+    assert client.state.available is False
+
+
+async def test_a_reset_during_the_registration_is_a_drop_and_not_a_traceback(hub, caplog):
+    """An LS10 hub resets a plaintext registration, and the connect hook finds
+    the socket gone when it sends its queries. That is the peer closing, not a
+    bug in the hook, so nothing is logged above debug, however often it fails."""
+
+    async def reset(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read(64)
+        # A reset, as measured on both LS10 hubs: a plain close would send FIN.
+        sock = writer.get_extra_info("socket")
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        writer.close()
+
+    server = await asyncio.start_server(reset, "127.0.0.1", 0)
+    caplog.set_level(logging.DEBUG, logger="aiolibresync")
+    client = LibreSyncClient(
+        "127.0.0.1",
+        control_port=hub.control_port,
+        media_port=server.sockets[0].getsockname()[1],
+        base_delay=0.01,
+        max_delay=0.02,
+    )
+    try:
+        with pytest.raises(NotConnectedError):
+            await client.async_connect(timeout=1.5)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert [r.getMessage() for r in caplog.records if r.levelno > logging.DEBUG] == []
+    assert len([r for r in caplog.records if "dropped" in r.getMessage()]) >= 2
     assert client.state.available is False
 
 
