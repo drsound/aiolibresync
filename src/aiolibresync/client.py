@@ -158,8 +158,8 @@ class LibreSyncClient:
         self._audio_never_comes = module in GROUP_MODULES
         self._audio_waited = self._audio_never_comes
         self._late_volume: asyncio.TimerHandle | None = None
-        #: When 7777 last named the volume.
-        self._volume_named_at: float | None = None
+        #: Until when a volume from 50006 may be older than the one 7777 named.
+        self._volume_doubted_until: float | None = None
         self._poll_task: asyncio.Task[None] | None = None
         self._control = Connection(
             host,
@@ -368,6 +368,9 @@ class LibreSyncClient:
         takes the volume back for a moment: a dragged slider jumps, and a mute
         right after an unmute looks undone. The rest of the report is kept.
 
+        The queue can outlast any fixed time from the last `0x40`, so each report
+        that comes while there is doubt extends it: more may be behind.
+
         Put off rather than dropped: the queue ends with the volume the hub is
         at, so a report that nothing has contradicted by the end of the window
         is right, and it is 7777 that missed a change.
@@ -377,14 +380,16 @@ class LibreSyncClient:
         self._forget_late_volume()
         now = asyncio.get_running_loop().time()
         if (
-            self._volume_named_at is None
-            or patch["volume"] == self._state.volume
+            self._volume_doubted_until is None
+            or now >= self._volume_doubted_until
             or not self._media.connected
-            or now - self._volume_named_at >= LATE_VOLUME_WINDOW
         ):
             return False
+        self._volume_doubted_until = now + LATE_VOLUME_WINDOW
+        if patch["volume"] == self._state.volume:
+            return False
         self._late_volume = asyncio.get_running_loop().call_at(
-            self._volume_named_at + LATE_VOLUME_WINDOW, self._apply, {"volume": patch["volume"]}
+            self._volume_doubted_until, self._apply, {"volume": patch["volume"]}
         )
         return True
 
@@ -442,7 +447,7 @@ class LibreSyncClient:
             self._record_unknown("media", frame, f"{media.mid_of(frame):04x}")
             return
         if "volume" in patch:
-            self._volume_named_at = asyncio.get_running_loop().time()
+            self._volume_doubted_until = asyncio.get_running_loop().time() + LATE_VOLUME_WINDOW
             self._forget_late_volume()
         if "play_state" in patch:
             self._hold_play_state(patch)

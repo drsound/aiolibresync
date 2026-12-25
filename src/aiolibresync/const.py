@@ -161,9 +161,10 @@ RECONNECT_MAX: Final = 60.0
 #: How long after 50006 opens the 7777 play state waits for the first `02 21`,
 #: which answers the connect query in milliseconds. Only a hub that sends none waits it out.
 AUDIO_REPORT_WAIT: Final = 2.0
-#: How long after a `0x40` a `02 21` naming another volume is taken for a late
-#: one. The reports queue behind 7777 while the volume moves: 0.44 s was the
-#: longest delay in a drag of the app's slider, captured on 2026-08-16.
+#: How long after a `0x40`, or after another `02 21` within this time of one, a
+#: `02 21` naming another volume is taken for a late one. The reports queue behind
+#: 7777 while the volume moves, up to 1.34 s late, but no two of a queue were more
+#: than 0.41 s apart (eight volumes sent in 0.8 s, 2026-12-25).
 LATE_VOLUME_WINDOW: Final = 1.0
 REGISTER_SETTLE: Final = 0.1  # the app waits ~100 ms after registering
 #: Floor between two forced re-registrations of the 7777 session. A socket that

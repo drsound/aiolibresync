@@ -1611,14 +1611,25 @@ SLIDER = [
 ]  # fmt: skip
 
 
-async def test_a_dragged_slider_does_not_jump_back(hub):
+#: The same volumes sent from a client on 2026-12-25: here the queue goes on for
+#: 1.34 s after the last `0x40`, and passes through the final volume on its way.
+BURST = [
+    (0.000, 7777, 48), (0.090, 7777, 44), (0.094, 50006, 48), (0.190, 7777, 24),
+    (0.303, 7777, 26), (0.307, 50006, 44), (0.401, 7777, 34), (0.496, 7777, 38),
+    (0.599, 7777, 36), (0.604, 50006, 24), (0.838, 7777, 34), (1.012, 50006, 26),
+    (1.318, 50006, 34), (1.492, 50006, 38), (1.809, 50006, 36), (2.178, 50006, 34),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("moves", [SLIDER, BURST], ids=["slider", "burst"])
+async def test_a_dragged_slider_does_not_jump_back(hub, moves):
     client = make_client(hub)
     await client.async_connect(timeout=2.0)
     # Queried after the volume, so no reply to the connect burst is left to come.
     await until(lambda: client.state.model is not None)
     volumes = seen(client, "volume")
     at = 0.0
-    for when, port, volume in SLIDER:
+    for when, port, volume in moves:
         await asyncio.sleep(when - at)
         at = when
         if port == 7777:
