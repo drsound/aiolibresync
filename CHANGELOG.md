@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.4 — 2026-12-25
 
 - A new client no longer reports `PLAYING` for a moment on a hub that is idle. After any physical input the renderer on 7777 says `PLAYING` for as long as anyone asks, and its answer to the connect queries came before the audio report on 50006 that corrects it. `play_state`, and so `playback`, now stays `None` until that report, or until 50006 has been open for two seconds without one.
 - The volume no longer jumps back while it is moving. The `02 21` reports on 50006 queue behind the `0x40` pushes on 7777, by up to 1.34 s after eight changes in 0.8 s. One that names another volume within a second of a `0x40`, or of another report of the same queue, is taken for a late one, and believed only if nothing contradicts it for a second. This also stops a mute right after an unmute from looking undone.
