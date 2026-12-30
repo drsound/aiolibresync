@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.5 — 2026-12-30
+
+- `async_set_volume()` is no longer confirmed by a volume report that arrived before the command. Since 0.5.4 a `02 21` report that may be late is put off for up to a second or more, and it could confirm a command sent meanwhile for the same volume, although the hub had not answered it. Nor is it confirmed any longer by a frame that does not name the volume.
+
 ## 0.5.4 — 2026-12-25
 
 - A new client no longer reports `PLAYING` for a moment on a hub that is idle. After any physical input the renderer on 7777 says `PLAYING` for as long as anyone asks, and its answer to the connect queries came before the audio report on 50006 that corrects it. `play_state`, and so `playback`, now stays `None` until that report, or until 50006 has been open for two seconds without one.
