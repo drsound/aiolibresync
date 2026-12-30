@@ -1474,3 +1474,42 @@ async def test_a_volume_put_off_is_forgotten_once_contradicted(hub, monkeypatch)
         await asyncio.sleep(0.3)
     assert volumes == [0]
     await client.async_disconnect()
+
+
+@pytest.mark.parametrize("report_first", [True, False], ids=["report first", "command first"])
+async def test_a_report_put_off_confirms_only_what_was_asked_before_it(
+    hub, monkeypatch, report_first
+):
+    """A report that came before the command says nothing about the command.
+
+    The hub ignores the set here, so the report put off is all there is.
+    """
+    monkeypatch.setattr("aiolibresync.client.LATE_VOLUME_WINDOW", 0.3)
+    client = make_client(hub, confirm_timeout=0.8)
+    await client.async_connect(timeout=2.0)
+    await until(lambda: client.state.model is not None)
+    hub.push_media(device_frame(MID_VOLUME, b"33"))
+    await until(lambda: client.state.volume == 33)
+
+    async def ignored(*_frames):
+        pass
+
+    monkeypatch.setattr(client._media, "send", ignored)
+    if report_first:
+        hub.broadcast_control(av(hub, 40))
+        await until(lambda: client._late_volume is not None)
+        setting = asyncio.create_task(client.async_set_volume(40))
+    else:
+        setting = asyncio.create_task(client.async_set_volume(40))
+        await asyncio.sleep(0.05)
+        hub.broadcast_control(av(hub, 40))
+    await until(lambda: client.state.volume == 40)
+    # Any other frame finds the volume already there, and must not confirm it.
+    hub.push_media(device_frame(MID_PLAY_STATE, b"2"))
+    if report_first:
+        with pytest.raises(ConfirmationTimeout):
+            await setting
+    else:
+        await setting
+    assert client.state.volume == 40
+    await client.async_disconnect()

@@ -343,8 +343,12 @@ class LibreSyncClient:
         self._volume_doubted_until = now + LATE_VOLUME_WINDOW
         if patch["volume"] == self._state.volume:
             return False
+        # It confirms only the commands sent before it came, not a later one.
         self._late_volume = asyncio.get_running_loop().call_at(
-            self._volume_doubted_until, self._apply, {"volume": patch["volume"]}
+            self._volume_doubted_until,
+            self._apply,
+            {"volume": patch["volume"]},
+            [future for _, future in self._waiters],
         )
         return True
 
@@ -456,8 +460,12 @@ class LibreSyncClient:
         _LOGGER.warning("the 7777 session is not registered; dropping it to register again")
         self._media.drop()
 
-    def _apply(self, patch: dict[str, Any]) -> None:
+    def _apply(
+        self, patch: dict[str, Any], confirms: list[asyncio.Future[DeviceState]] | None = None
+    ) -> None:
         """Fold a patch into the state, and notify only on a real change.
+
+        `confirms` limits the commands this patch may confirm; None is all.
 
         This is where protocol-level duplicates die: the second `02 0e`, the
         second `0x40` and the `0x2d` twin of `0x2a` all produce a state equal to
@@ -477,7 +485,7 @@ class LibreSyncClient:
         # and the common case is a query confirming the value already held,
         # which changes no state. Notifying after the check would make setting a
         # property to the value it already has time out every time.
-        self._notify_waiters(patch, new)
+        self._notify_waiters(patch, new, confirms)
         if new == self._state:
             return
         self._state = new
@@ -500,7 +508,12 @@ class LibreSyncClient:
         """
         self._apply({"available": self._control.connected and self._media.connected})
 
-    def _notify_waiters(self, patch: dict[str, Any], new: DeviceState) -> None:
+    def _notify_waiters(
+        self,
+        patch: dict[str, Any],
+        new: DeviceState,
+        confirms: list[asyncio.Future[DeviceState]] | None = None,
+    ) -> None:
         """Resolve the futures a command's confirmation waits on.
 
         Predicates must be pure. They run once per patch, on the read loop, and
@@ -510,6 +523,8 @@ class LibreSyncClient:
         for predicate, future in list(self._waiters):
             if future.done():
                 self._waiters.remove((predicate, future))
+                continue
+            if confirms is not None and future not in confirms:
                 continue
             try:
                 matched = predicate(patch, new)
@@ -628,7 +643,9 @@ class LibreSyncClient:
         """
         frame = media.set_volume(level)
         await self._async_expect(
-            lambda _patch, state: state.volume == level, send=self._media.send(frame)
+            # The patch, not the state: any other frame finds the state as it was.
+            lambda patch, _state: patch.get("volume") == level,
+            send=self._media.send(frame),
         )
 
     async def async_media_play(self) -> None:
